@@ -1,8 +1,13 @@
+# 工作流名称：构建 V2Ray 规则数据文件
 name: Build V2Ray rules dat files
+# 触发条件
 on:
+  # 手动触发
   workflow_dispatch:
+  # 定时触发：每天 UTC 时间 22:00（北京时间次日 6:00）
   schedule:
     - cron: "0 22 * * *"
+  # 当推送到 master 分支时触发（忽略 README.md 文件的修改）
   push:
     branches:
       - master
@@ -10,167 +15,242 @@ on:
       - "**/README.md"
 jobs:
   build:
+    # 运行环境：最新的 Ubuntu
     runs-on: ubuntu-latest
     steps:
+      # 步骤 1：设置环境变量
       - name: Set variables
         run: |
+          # 设置发布名称和标签名称（基于当前时间戳）
           echo "RELEASE_NAME=Released on $(date +%Y%m%d%H%M)" >> $GITHUB_ENV
           echo "TAG_NAME=$(date +%Y%m%d%H%M)" >> $GITHUB_ENV
+          # 中国直连域名列表 URL
           echo "CHINA_DOMAINS_URL=https://raw.githubusercontent.com/felixonmars/dnsmasq-china-list/master/accelerated-domains.china.conf" >> $GITHUB_ENV
+          # 谷歌中国域名列表 URL
           echo "GOOGLE_DOMAINS_URL=https://raw.githubusercontent.com/felixonmars/dnsmasq-china-list/master/google.china.conf" >> $GITHUB_ENV
+          # 苹果中国域名列表 URL
           echo "APPLE_DOMAINS_URL=https://raw.githubusercontent.com/felixonmars/dnsmasq-china-list/master/apple.china.conf" >> $GITHUB_ENV
+          # EasyList 中国版 + EasyList 广告拦截列表 URL
           echo "EASYLISTCHINA_EASYLIST_REJECT_URL=https://easylist-downloads.adblockplus.org/easylistchina+easylist.txt" >> $GITHUB_ENV
+          # Peter Lowe 广告服务器列表 URL
           echo "PETERLOWE_REJECT_URL=https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=1&mimetype=plaintext" >> $GITHUB_ENV
+          # AdGuard DNS 过滤器 URL
           echo "ADGUARD_DNS_REJECT_URL=https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt" >> $GITHUB_ENV
+          # Dan Pollock 广告拦截 hosts 文件 URL
           echo "DANPOLLOCK_REJECT_URL=https://someonewhocares.org/hosts/hosts" >> $GITHUB_ENV
+          # 自定义直连列表（中国）URL
           echo "CUSTOM_DIRECT=https://raw.githubusercontent.com/Loyalsoldier/domain-list-custom/release/cn.txt" >> $GITHUB_ENV
+          # 自定义代理列表（非中国）URL
           echo "CUSTOM_PROXY=https://raw.githubusercontent.com/Loyalsoldier/domain-list-custom/release/geolocation-!cn.txt" >> $GITHUB_ENV
+          # Windows 间谍软件列表 URL
           echo "WIN_SPY=https://raw.githubusercontent.com/crazy-max/WindowsSpyBlocker/master/data/hosts/spy.txt" >> $GITHUB_ENV
+          # Windows 更新列表 URL
           echo "WIN_UPDATE=https://raw.githubusercontent.com/crazy-max/WindowsSpyBlocker/master/data/hosts/update.txt" >> $GITHUB_ENV
+          # Windows 额外列表 URL
           echo "WIN_EXTRA=https://raw.githubusercontent.com/crazy-max/WindowsSpyBlocker/master/data/hosts/extra.txt" >> $GITHUB_ENV
         shell: bash
 
+      # 步骤 2：检出仓库的 "hidden" 分支
       - name: Checkout the "hidden" branch of this repo
         uses: actions/checkout@v5
         with:
           ref: hidden
 
+      # 步骤 3：检出 Loyalsoldier/domain-list-custom 仓库到 custom 目录
       - name: Checkout Loyalsoldier/domain-list-custom
         uses: actions/checkout@v5
         with:
           repository: Loyalsoldier/domain-list-custom
           path: custom
 
+      # 步骤 4：检出 v2fly/domain-list-community 仓库到 community 目录
       - name: Checkout v2fly/domain-list-community
         uses: actions/checkout@v5
         with:
           repository: v2fly/domain-list-community
           path: community
 
+      # 步骤 5：检出 cokebar/gfwlist2dnsmasq 仓库到 gfwlist2dnsmasq 目录（用于生成 GFWList）
       - name: Checkout cokebar/gfwlist2dnsmasq
         uses: actions/checkout@v5
         with:
           repository: cokebar/gfwlist2dnsmasq
           path: gfwlist2dnsmasq
 
+      # 步骤 6：设置 Go 环境（用于构建 geosite.dat）
       - name: Setup Go
         uses: actions/setup-go@v6
         with:
           go-version-file: ./custom/go.mod
           cache-dependency-path: ./custom/go.sum
 
+      # 步骤 7：下载 geoip.dat 及其校验文件
       - name: Get geoip.dat relative files
         run: |
           wget https://github.com/Loyalsoldier/geoip/raw/release/geoip.dat
           wget https://github.com/Loyalsoldier/geoip/raw/release/geoip.dat.sha256sum
 
+      # 步骤 8：生成 GFWList 域名列表
       - name: Generate GFWList domains
         run: |
           cd gfwlist2dnsmasq || exit 1
           chmod +x ./gfwlist2dnsmasq.sh
+          # 生成 GFWList 并输出到临时文件
           ./gfwlist2dnsmasq.sh -l -o ./temp-gfwlist.txt
 
+      # 步骤 9：获取并添加直连域名到 temp-direct.txt 文件
       - name: Get and add direct domains into temp-direct.txt file
         run: |
+          # 从中国域名列表中提取域名
           curl -sSL $CHINA_DOMAINS_URL | perl -ne '/^server=\/([^\/]+)\// && print "$1\n"' > temp-direct.txt
+          # 从自定义直连列表中提取域名
           curl -sSL ${CUSTOM_DIRECT} | perl -ne '/^(domain):([^:]+)(\n$|:@.+)/ && print "$2\n"' >> temp-direct.txt
 
+      # 步骤 10：获取并添加代理域名到 temp-proxy.txt 文件
       - name: Get and add proxy domains into temp-proxy.txt file
         run: |
+          # 从 GFWList 中提取有效域名
           cat ./gfwlist2dnsmasq/temp-gfwlist.txt | perl -ne '/^((?=^.{3,255})[a-zA-Z0-9][-_a-zA-Z0-9]{0,62}(\.[a-zA-Z0-9][-_a-zA-Z0-9]{0,62})+)/ && print "$1\n"' > temp-proxy.txt
+          # 添加谷歌中国域名
           curl -sSL $GOOGLE_DOMAINS_URL | perl -ne '/^server=\/([^\/]+)\// && print "$1\n"' >> temp-proxy.txt
+          # 添加苹果中国域名
           curl -sSL $APPLE_DOMAINS_URL | perl -ne '/^server=\/([^\/]+)\// && print "$1\n"' >> temp-proxy.txt
+          # 添加自定义代理列表中的非中国域名
           curl -sSL ${CUSTOM_PROXY} | grep -Ev ":@cn" | perl -ne '/^(domain):([^:]+)(\n$|:@.+)/ && print "$2\n"' >> temp-proxy.txt
 
+      # 步骤 11：获取并添加需要拦截的域名到 temp-reject.txt 文件（广告拦截等）
       - name: Get and add reject domains into temp-reject.txt file
         run: |
+          # 从 EasyList 中提取广告域名（过滤 IP 地址）
           curl -sSL $EASYLISTCHINA_EASYLIST_REJECT_URL | perl -ne '/^\|\|([-_0-9a-zA-Z]+(\.[-_0-9a-zA-Z]+){1,64})\^$/ && print "$1\n"' | perl -ne 'print if not /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/' > temp-reject.txt
+          # 从 AdGuard DNS 过滤器中提取域名（过滤 IP 地址）
           curl -sSL $ADGUARD_DNS_REJECT_URL | perl -ne '/^\|\|([-_0-9a-zA-Z]+(\.[-_0-9a-zA-Z]+){1,64})\^$/ && print "$1\n"' | perl -ne 'print if not /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/' >> temp-reject.txt
+          # 从 Peter Lowe 广告服务器列表中提取域名
           curl -sSL $PETERLOWE_REJECT_URL | perl -ne '/^127\.0\.0\.1\s([-_0-9a-zA-Z]+(\.[-_0-9a-zA-Z]+){1,64})$/ && print "$1\n"' >> temp-reject.txt
+          # 从 Dan Pollock hosts 文件中提取域名（跳过第一行）
           curl -sSL $DANPOLLOCK_REJECT_URL | perl -ne '/^127\.0\.0\.1\s([-_0-9a-zA-Z]+(\.[-_0-9a-zA-Z]+){1,64})/ && print "$1\n"' | sed '1d' >> temp-reject.txt
 
+      # 步骤 12：从自定义列表中保留 full、regexp 和 keyword 类型的规则
       - name: Reserve `full`, `regexp` and `keyword` type of rules from custom lists to "reserve" files
         run: |
+          # 从自定义直连列表中提取并排序保留规则
           curl -sSL ${CUSTOM_DIRECT} | perl -ne '/^((full|regexp|keyword):[^:]+)(\n$|:@.+)/ && print "$1\n"' | sort --ignore-case -u > direct-reserve.txt
+          # 从自定义代理列表中提取并排序保留规则
           curl -sSL ${CUSTOM_PROXY} | grep -Ev ":@cn" | perl -ne '/^((full|regexp|keyword):[^:]+)(\n$|:@.+)/ && print "$1\n"' | sort --ignore-case -u > proxy-reserve.txt
 
+      # 步骤 13：从 "hidden" 分支中添加代理、直连和拦截域名到相应的临时文件
       - name: Add proxy, direct and reject domains from "hidden" branch to appropriate temp files
         run: |
           cat proxy.txt >> temp-proxy.txt
           cat direct.txt >> temp-direct.txt
           cat reject.txt >> temp-reject.txt
 
+      # 步骤 14：排序并生成包含冗余的列表
       - name: Sort and generate redundant lists
         run: |
+          # 对临时文件进行排序去重（仍可能包含冗余域名）
           cat temp-proxy.txt | sort --ignore-case -u > proxy-list-with-redundant
           cat temp-direct.txt | sort --ignore-case -u > direct-list-with-redundant
           cat temp-reject.txt | sort --ignore-case -u > reject-list-with-redundant
 
+      # 步骤 15：移除冗余域名（例如，如果包含 example.com，则移除 *.example.com 中的子域名）
       - name: Remove redundant domains
         run: |
+          # 为 Python 脚本添加执行权限
           chmod +x findRedundantDomain.py
+          # 使用脚本找出需要删除的冗余域名
           ./findRedundantDomain.py ./direct-list-with-redundant ./direct-list-deleted-unsort
           ./findRedundantDomain.py ./proxy-list-with-redundant ./proxy-list-deleted-unsort
           ./findRedundantDomain.py ./reject-list-with-redundant ./reject-list-deleted-unsort
+          # 如果删除列表不存在则创建空文件
           [ ! -f "direct-list-deleted-unsort" ] && touch direct-list-deleted-unsort
           [ ! -f "proxy-list-deleted-unsort" ] && touch proxy-list-deleted-unsort
           [ ! -f "reject-list-deleted-unsort" ] && touch reject-list-deleted-unsort
+          # 对删除列表进行排序
           sort ./direct-list-deleted-unsort > ./direct-list-deleted-sort
           sort ./proxy-list-deleted-unsort > ./proxy-list-deleted-sort
           sort ./reject-list-deleted-unsort > ./reject-list-deleted-sort
+          # 通过比较生成去除冗余后的列表（保留未在删除列表中的域名）
           diff ./direct-list-deleted-sort ./direct-list-with-redundant | awk '/^>/{print $2}' > ./direct-list-without-redundant
           diff ./proxy-list-deleted-sort ./proxy-list-with-redundant | awk '/^>/{print $2}' > ./proxy-list-without-redundant
           diff ./reject-list-deleted-sort ./reject-list-with-redundant | awk '/^>/{print $2}' > ./reject-list-without-redundant
 
+      # 步骤 16：从 "hidden" 分支的 "need-to-remove" 列表中移除指定的域名
       - name: Remove domains from "need-to-remove" lists in "hidden" branch
         run: |
+          # 移除直连列表中需要删除的域名，生成最终的中国域名列表
           diff ./direct-need-to-remove.txt ./direct-list-without-redundant | awk '/^>/{print $2}' > temp-cn.txt
+          # 移除代理列表中需要删除的域名，生成最终的非中国域名列表
           diff ./proxy-need-to-remove.txt ./proxy-list-without-redundant | awk '/^>/{print $2}' > temp-geolocation-\!cn.txt
+          # 移除拦截列表中需要删除的域名，生成最终的广告拦截列表
           diff ./reject-need-to-remove.txt ./reject-list-without-redundant | awk '/^>/{print $2}' > temp-category-ads-all.txt
 
+      # 步骤 17：将列表写入数据目录（生成最终规则文件）
       - name: Write lists to data directory
         run: |
+          # 生成中国域名列表文件（过滤有效域名格式）
           cat temp-cn.txt | sort --ignore-case -u | perl -ne '/^((?=^.{1,255})[a-zA-Z0-9][-_a-zA-Z0-9]{0,62}(\.[a-zA-Z0-9][-_a-zA-Z0-9]{0,62})*)/ && print "$1\n"' > ./community/data/cn
+          # 提取顶级域名（TLD）列表（用于直连）
           cat temp-cn.txt | sort --ignore-case -u | perl -ne 'print if not /^((?=^.{3,255})[a-zA-Z0-9][-_a-zA-Z0-9]{0,62}(\.[a-zA-Z0-9][-_a-zA-Z0-9]{0,62})+)/' > direct-tld-list.txt
+          # 生成非中国域名列表文件（过滤有效域名格式）
           cat temp-geolocation-\!cn.txt | sort --ignore-case -u | perl -ne '/^((?=^.{1,255})[a-zA-Z0-9][-_a-zA-Z0-9]{0,62}(\.[a-zA-Z0-9][-_a-zA-Z0-9]{0,62})*)/ && print "$1\n"' > ./community/data/geolocation-\!cn
+          # 提取顶级域名（TLD）列表（用于代理）
           cat temp-geolocation-\!cn.txt | sort --ignore-case -u | perl -ne 'print if not /^((?=^.{3,255})[a-zA-Z0-9][-_a-zA-Z0-9]{0,62}(\.[a-zA-Z0-9][-_a-zA-Z0-9]{0,62})+)/' > proxy-tld-list.txt
+          # 生成广告拦截列表文件（过滤有效域名格式）
           cat temp-category-ads-all.txt | sort --ignore-case -u | perl -ne '/^((?=^.{1,255})[a-zA-Z0-9][-_a-zA-Z0-9]{0,62}(\.[a-zA-Z0-9][-_a-zA-Z0-9]{0,62})*)/ && print "$1\n"' > ./community/data/category-ads-all
+          # 提取顶级域名（TLD）列表（用于拦截）
           cat temp-category-ads-all.txt | sort --ignore-case -u | perl -ne 'print if not /^((?=^.{3,255})[a-zA-Z0-9][-_a-zA-Z0-9]{0,62}(\.[a-zA-Z0-9][-_a-zA-Z0-9]{0,62})+)/' > reject-tld-list.txt
 
+      # 步骤 18：将 full、regexp 和 keyword 类型的规则重新添加回列表
       - name: Add `full`, `regexp` and `keyword` type of rules back into "cn", "geolocation-!cn" and "category-ads-all" list
         run: |
+          # 如果保留文件存在，则追加到相应的列表文件中
           [ -f "direct-reserve.txt" ] && cat direct-reserve.txt >> ./community/data/cn
           [ -f "proxy-reserve.txt" ] && cat proxy-reserve.txt >> ./community/data/geolocation-\!cn
           [ -f "reject-reserve.txt" ] && cat reject-reserve.txt >> ./community/data/category-ads-all
+          # 复制最终列表文件用于发布
           cp ./community/data/cn direct-list.txt
           cp ./community/data/geolocation-\!cn proxy-list.txt
           cp ./community/data/category-ads-all reject-list.txt
 
+      # 步骤 19：创建额外的规则列表（china-list、google-cn、apple-cn、gfw、greatfire、Windows 相关列表）
       - name: Create `china-list`、`google-cn`、`apple-cn`、`gfw`、`greatfire` lists
         run: |
+          # 生成中国域名列表
           curl -sSL $CHINA_DOMAINS_URL | perl -ne '/^server=\/([^\/]+)\// && print "$1\n"' > ./community/data/china-list
           curl -sSL $CHINA_DOMAINS_URL | perl -ne '/^server=\/([^\/]+)\// && print "$1\n"' > china-list.txt
+          # 生成谷歌中国域名列表（使用 full 类型规则）
           curl -sSL $GOOGLE_DOMAINS_URL | perl -ne '/^server=\/([^\/]+)\// && print "full:$1\n"' > ./community/data/google-cn
           curl -sSL $GOOGLE_DOMAINS_URL | perl -ne '/^server=\/([^\/]+)\// && print "full:$1\n"' > google-cn.txt
+          # 生成苹果中国域名列表（使用 full 类型规则）
           curl -sSL $APPLE_DOMAINS_URL | perl -ne '/^server=\/([^\/]+)\// && print "full:$1\n"' > ./community/data/apple-cn
           curl -sSL $APPLE_DOMAINS_URL | perl -ne '/^server=\/([^\/]+)\// && print "full:$1\n"' > apple-cn.txt
+          # 生成 GFW 域名列表
           cat ./gfwlist2dnsmasq/temp-gfwlist.txt | perl -ne '/^((?=^.{3,255})[a-zA-Z0-9][-_a-zA-Z0-9]{0,62}(\.[a-zA-Z0-9][-_a-zA-Z0-9]{0,62})+)/ && print "$1\n"' >> ./community/data/gfw
           cat ./community/data/gfw | sort --ignore-case -u > gfw.txt
+          # 生成 GreatFire 列表（如果存在）
           cat ./community/data/greatfire | sort --ignore-case -u > greatfire.txt
+          # 生成 Windows 间谍软件域名列表
           curl -sSL $WIN_SPY | grep "0.0.0.0" | awk '{print $2}' > ./community/data/win-spy
           curl -sSL $WIN_SPY | grep "0.0.0.0" | awk '{print $2}' > win-spy.txt
+          # 生成 Windows 更新域名列表
           curl -sSL $WIN_UPDATE | grep "0.0.0.0" | awk '{print $2}' > ./community/data/win-update
           curl -sSL $WIN_UPDATE | grep "0.0.0.0" | awk '{print $2}' > win-update.txt
+          # 生成 Windows 额外域名列表
           curl -sSL $WIN_EXTRA | grep "0.0.0.0" | awk '{print $2}' > ./community/data/win-extra
           curl -sSL $WIN_EXTRA | grep "0.0.0.0" | awk '{print $2}' > win-extra.txt
 
+      # 步骤 20：构建 geosite.dat 文件（使用 Go 程序生成）
       - name: Build geosite.dat file
         run: |
           cd custom || exit 1
+          # 运行 Go 程序构建 geosite.dat 文件
           go run ./ --datapath=../community/data
 
+      # 步骤 21：移动、压缩文件并生成 SHA256 校验值
       - name: Move and zip files and generate sha256 hash
         run: |
+          # 将构建好的文件复制到发布目录
           install -Dp ./geoip.dat ./publish/geoip.dat
           install -Dp ./geoip.dat.sha256sum ./publish/geoip.dat.sha256sum
           install -Dp ./custom/publish/geosite.dat ./publish/geosite.dat
@@ -178,10 +258,13 @@ jobs:
           install -p {proxy,direct,reject}-list.txt ./publish/
           install -p {china-list,apple-cn,google-cn,gfw,greatfire,win-spy,win-update,win-extra}.txt ./publish/
           cd ./publish || exit 1
+          # 创建规则压缩包
           zip rules.zip {proxy,direct,reject}-list.txt geoip.dat geosite.dat
+          # 生成文件的 SHA256 校验值
           sha256sum geosite.dat > geosite.dat.sha256sum
           sha256sum rules.zip > rules.zip.sha256sum
 
+      # 步骤 22：创建 GitHub Release 并上传资源文件
       - name: Release and upload assets
         uses: svenstaro/upload-release-action@v2
         with:
@@ -191,21 +274,27 @@ jobs:
           file_glob: true
           file: ./publish/*
 
+      # 步骤 23：将资源文件推送到 "release" 分支
       - name: Git push assets to "release" branch
         run: |
           cd publish || exit 1
+          # 初始化 Git 仓库并配置
           git init
           git config --local user.name "github-actions[bot]"
           git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # 创建并切换到 release 分支
           git checkout -b release
           git add .
           git commit -m "${{ env.RELEASE_NAME }}"
+          # 添加远程仓库并强制推送到 release 分支
           git remote add origin "https://${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}"
           git push -f -u origin release
 
+      # 步骤 24：清除 jsDelivr CDN 缓存（使更新立即生效）
       - name: Purge jsdelivr CDN
         run: |
           cd publish || exit 1
+          # 为发布目录中的每个文件清除 CDN 缓存
           for file in $(ls); do
             curl -i "https://purge.jsdelivr.net/gh/${{ github.repository }}@release/${file}"
           done
